@@ -88,9 +88,14 @@ consistent hashing. Клиент работает с логической таб
 
 ## 5. Подготовка демонстрации
 
-Нужны Docker Engine, Compose v2 и браузер. Из корня репозитория запустите:
+Нужны Docker Engine, Compose v2 и браузер. Выполняйте разделы 5–10
+по порядку, команды запускайте из корня репозитория.
+
+Первая команда удаляет контейнеры и данные стенда шардирования.
+Для запуска с сохранёнными данными пропустите её.
 
 ```bash
+docker compose -f compose.sharding.yaml down --volumes
 docker compose -f compose.sharding.yaml up -d --build --wait
 docker compose -f compose.sharding.yaml ps
 ```
@@ -101,12 +106,14 @@ docker compose -f compose.sharding.yaml ps
 | `shard-1-1`, `shard-1-2`, `shard-1-3` | [8141](http://localhost:8141/swagger-ui/), [8142](http://localhost:8142/swagger-ui/), [8143](http://localhost:8143/swagger-ui/) | Шард 1 |
 | `shard-2-1`, `shard-2-2`, `shard-2-3` | [8144](http://localhost:8144/swagger-ui/), [8145](http://localhost:8145/swagger-ui/), [8146](http://localhost:8146/swagger-ui/) | Шард 2 |
 
-На чистых томах однократно выполните `POST /cluster/init` через Swagger
-на узлах 8141 и 8144. В каждой группе по `GET /cluster/status` найдите
-узел со значением `role = "Leader"`.
-
 В Swagger нажимайте **Try it out**, затем **Execute**. SQL отправляйте
 в теле `POST /query`, формат результата — TSV.
+
+1. На чистых томах выполните `POST /cluster/init` по одному разу на
+   [8141](http://localhost:8141/swagger-ui/) и [8144](http://localhost:8144/swagger-ui/).
+2. Откройте `GET /cluster/status` на узлах из таблицы и найдите в каждой
+   группе узел с `"role": "Leader"`. Оставьте открытыми страницы обоих лидеров
+   для следующего шага.
 
 ## 6. Создание таблиц и загрузка
 
@@ -137,8 +144,9 @@ SETTINGS index_granularity = 1
 8,blog,8
 ```
 
-На координаторе откройте `POST /insert/{table}`, задайте `table = hits`
-и `format = CSV`. Загрузите файл одним запросом. Ожидается `200` и `Ok.`
+В [Swagger координатора на 8140](http://localhost:8140/swagger-ui/) откройте
+`POST /insert/{table}`, задайте `table = hits` и `format = CSV`. Загрузите
+файл одним запросом. Ожидается `200` и `Ok.`
 Для ожидаемых результатов загрузите файл один раз на чистом стенде.
 
 Для отдельной проверки вставки в один шард можно использовать локальный
@@ -160,7 +168,12 @@ SELECT user_id FROM hits_local ORDER BY user_id
 | 1 | `2, 4, 7` |
 | 2 | `1, 3, 5, 6, 8` |
 
-На координаторе `SELECT count() FROM hits` возвращает `8`.
+На координаторе через `POST /query` выполните запрос. Ожидается `8`.
+
+```sql
+SELECT count() FROM hits
+```
+
 Запрос общей агрегации объединяет категорию `news` с двух шардов:
 
 ```sql
@@ -188,18 +201,35 @@ blog    56    2
 EXPLAIN SELECT amount FROM hits WHERE user_id = 7
 ```
 
-В плане будет `shards: [1]`. Тот же запрос без EXPLAIN возвращает `70`.
-Для проверки защиты направьте строку `7,shop,70` на `POST /insert/hits_local`
-лидера шарда 2. Ожидается HTTP `400`. Его локальные строки останутся прежними.
+В плане будет `shards: [1]`. Затем отдельным запросом проверьте значение.
+
+```sql
+SELECT amount FROM hits WHERE user_id = 7
+```
+
+Ожидается `70`. Для проверки защиты сохраните строку `7,shop,70` в отдельный
+CSV и загрузите её на лидере шарда 2 через `POST /insert/{table}` с
+`table = hits_local` и `format = CSV`. Ожидается HTTP `400`. Его локальные
+строки останутся прежними.
 
 ## 9. Отказы и восстановление
 
-Найдите лидера шарда 1 через Swagger. Остановите его, подставив имя сервиса
-в команду `docker compose -f compose.sharding.yaml stop shard-1-1`.
+Найдите лидера шарда 1 через Swagger. Команда ниже останавливает узел на
+8141. Если лидер работает на 8142 или 8143, подставьте `shard-1-2` или
+`shard-1-3` соответственно.
+
+```bash
+docker compose -f compose.sharding.yaml stop shard-1-1
+```
+
 По `GET /cluster/status` найдите нового лидера среди двух оставшихся узлов.
 Повторите через координатор точечный запрос по ключу 7 и общий `count()`.
-Они снова вернут `70` и `8`. Запустите остановленный узел командой
-`docker compose -f compose.sharding.yaml start shard-1-1` с тем же именем.
+Они снова вернут `70` и `8`. Затем запустите узел с тем же именем, что
+использовали в команде `stop`.
+
+```bash
+docker compose -f compose.sharding.yaml start shard-1-1
+```
 
 Репликация без шардирования запускается по инструкции
 [четвёртой лабораторной](replication.md).
