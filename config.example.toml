@@ -13,17 +13,22 @@ max_body_bytes = 268435456
 # Размер гранулы и кодек пока задаются только в CREATE TABLE ... SETTINGS.
 
 # Статическая карта на отдельном координаторе без [cluster] и роли Replica.
-# Для резервных координаторов укажите общий каталог с файловыми блокировками.
-# По умолчанию используется shard-journal внутри data_dir.
+# Журнал распределённых вставок хранится в shard-journal внутри data_dir.
 # shard_journal_dir = "/shared/miniclick-shard-journal"
 # На каждом шарде создайте hits_local с одинаковой схемой и движком MergeTree.
-# Ключ UInt64 направляется в шард по остатку от деления на число шардов.
-# Шарды нумеруются для этого расчёта с нуля в порядке возрастания их ID.
+# Кольцо consistent hashing выбирает владельца ключа UInt64 по стабильному ID.
+# На каждый ID приходится 128 виртуальных точек, адрес узла на них не влияет.
 # Изменение набора ID для заполненной таблицы потребует переноса данных.
 # [sharding.hits]
 # local_table = "hits_local"
 # key = "user_id"
-# shards = { "1" = "shard1:8123", "2" = "shard2:8123" }
+# shards = { "1" = "shard-1-1:8123", "2" = "shard-2-1:8123" }
+# [sharding.hits.raft_shards."1"]
+# cluster_id = "sharding-group-1"
+# members = ["shard-1-1:8123", "shard-1-2:8123", "shard-1-3:8123"]
+# [sharding.hits.raft_shards."2"]
+# cluster_id = "sharding-group-2"
+# members = ["shard-2-1:8123", "shard-2-2:8123", "shard-2-3:8123"]
 # [sharding.hits.schema]
 # columns = [
 #   { name = "user_id", data_type = "UInt64" },

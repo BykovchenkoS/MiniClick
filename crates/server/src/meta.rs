@@ -134,10 +134,12 @@ pub async fn tables(State(app): State<AppState>) -> Result<Json<Vec<TableInfo>>,
         for (name, config) in &app.config.sharding {
             let schema = match &config.schema {
                 Some(schema) => schema.clone(),
-                None => ShardedTable::open(name, config)?
-                    .definition()
-                    .schema
-                    .clone(),
+                None => {
+                    ShardedTable::open(name, config, std::sync::Arc::clone(&app.shard_rings[name]))?
+                        .definition()
+                        .schema
+                        .clone()
+                }
             };
             tables.push(TableInfo::distributed(name.clone(), schema));
         }
@@ -171,7 +173,11 @@ pub async fn describe(
             .map_err(|_| DbError::Internal("view lock poisoned".into()))?;
         app.check_view()?;
         if let Some(config) = app.config.sharding.get(&name) {
-            let table = ShardedTable::open(&name, config)?;
+            let table = ShardedTable::open(
+                &name,
+                config,
+                std::sync::Arc::clone(&app.shard_rings[&name]),
+            )?;
             return Ok(Json(TableDescription {
                 definition: TableInfo::distributed(name, table.definition().schema.clone()),
                 stats: table.explain_scan(&ScanRequest::default())?.into(),

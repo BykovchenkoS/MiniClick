@@ -3,7 +3,8 @@
 mod wire;
 
 use super::{
-    no_leader, physical_entry, read_barrier, shard_url, table_url, MemberStatus, ShardTableEntry,
+    no_leader, physical_entry, read_barrier, ring::ShardRing, shard_url, table_url, MemberStatus,
+    ShardTableEntry,
 };
 use crate::{
     config::{RaftShardConfig, ShardedTableConfig},
@@ -34,12 +35,14 @@ use wire::{Frame, Predicate, ReadRequest};
 pub(crate) struct ShardedCatalog {
     local: Arc<dyn Catalog>,
     tables: BTreeMap<String, ShardedTableConfig>,
+    rings: Arc<BTreeMap<String, Arc<ShardRing>>>,
 }
 
 impl ShardedCatalog {
     pub(crate) fn new(
         local: Arc<dyn Catalog>,
         tables: BTreeMap<String, ShardedTableConfig>,
+        rings: Arc<BTreeMap<String, Arc<ShardRing>>>,
     ) -> Result<Self> {
         if let Some(definition) = local
             .list_tables()
@@ -51,7 +54,11 @@ impl ShardedCatalog {
                 definition.name
             )));
         }
-        Ok(Self { local, tables })
+        Ok(Self {
+            local,
+            tables,
+            rings,
+        })
     }
 }
 
@@ -72,7 +79,11 @@ impl Catalog for ShardedCatalog {
 
     fn get_table(&self, name: &str) -> Result<Arc<dyn Table>> {
         match self.tables.get(name) {
-            Some(config) => Ok(Arc::new(ShardedTable::open(name, config)?)),
+            Some(config) => Ok(Arc::new(ShardedTable::open(
+                name,
+                config,
+                Arc::clone(&self.rings[name]),
+            )?)),
             None => self.local.get_table(name),
         }
     }
@@ -91,6 +102,7 @@ pub(crate) struct ShardedTable {
     definition: TableDefinition,
     endpoints: Vec<Shard>,
     config: ShardedTableConfig,
+    ring: Arc<ShardRing>,
     client: Client,
 }
 
@@ -159,7 +171,11 @@ fn leader(client: &Client, group: &RaftShardConfig) -> Result<Url> {
 }
 
 impl ShardedTable {
-    pub(crate) fn open(name: &str, config: &ShardedTableConfig) -> Result<Self> {
+    pub(crate) fn open(
+        name: &str,
+        config: &ShardedTableConfig,
+        ring: Arc<ShardRing>,
+    ) -> Result<Self> {
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(60))
@@ -192,6 +208,7 @@ impl ShardedTable {
             definition,
             endpoints,
             config: config.clone(),
+            ring,
             client,
         })
     }
@@ -224,11 +241,12 @@ impl ShardedTable {
         let selected: Vec<_> = self
             .endpoints
             .iter()
-            .enumerate()
-            .filter(|(index, _)| {
-                predicate.is_none_or(|predicate| predicate.may_match_shard(&self.config, *index))
+            .filter(|shard| {
+                predicate.is_none_or(|predicate| {
+                    predicate.may_match_shard(&self.config.key, &self.ring, shard.id)
+                })
             })
-            .map(|(_, shard)| shard.clone())
+            .cloned()
             .collect();
         tracing::debug!(table = %self.definition.name, shards = ?selected.iter().map(|shard| shard.id).collect::<Vec<_>>(), "Выбраны шарды");
         selected

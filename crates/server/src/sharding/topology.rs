@@ -1,5 +1,6 @@
 //! Неизменяемая карта размещения в каталоге данных координатора или обычного шарда.
 
+use super::ring::{placement_rule, PlacementRule, ShardRing};
 use crate::config::{Config, LocalShardConfig};
 use serde::Serialize;
 use std::{collections::BTreeMap, fs, io::Write};
@@ -10,6 +11,7 @@ pub(crate) const FILE_NAME: &str = "sharding-topology.json";
 #[derive(Serialize)]
 struct Topology<'a> {
     version: u32,
+    rule: PlacementRule,
     tables: BTreeMap<&'a str, LogicalPlacement<'a>>,
     local_shards: BTreeMap<String, LocalShardConfig>,
 }
@@ -32,7 +34,11 @@ enum Destination<'a> {
 }
 
 /// Вызывается до запуска HTTP под блокировкой открытого DiskCatalog.
-pub(crate) fn check(config: &Config, catalog: &dyn Catalog) -> Result<()> {
+pub(crate) fn check(
+    config: &Config,
+    catalog: &dyn Catalog,
+    rings: &BTreeMap<String, ShardRing>,
+) -> Result<()> {
     let path = config.data_dir.join(FILE_NAME);
     let stored = match fs::read(&path) {
         Ok(bytes) => Some(bytes),
@@ -44,9 +50,8 @@ pub(crate) fn check(config: &Config, catalog: &dyn Catalog) -> Result<()> {
     }
 
     let topology = document(config)?;
-    let upgrading = stored.is_some();
     if let Some(stored) = stored {
-        let mut stored: serde_json::Value = serde_json::from_slice(&stored).map_err(|error| {
+        let stored: serde_json::Value = serde_json::from_slice(&stored).map_err(|error| {
             DbError::Syntax(format!(
                 "invalid saved sharding topology {}: {error}",
                 path.display()
@@ -55,27 +60,18 @@ pub(crate) fn check(config: &Config, catalog: &dyn Catalog) -> Result<()> {
         if stored == topology {
             return Ok(());
         }
-        if stored.get("version").and_then(serde_json::Value::as_u64) == Some(1) {
-            stored["version"] = 2.into();
-        }
-        if stored != topology {
-            return Err(DbError::Syntax(format!(
-                "sharding topology differs from saved placement at {}; restore the previous topology or migrate the data",
-                path.display()
-            )));
-        }
+        return Err(DbError::Syntax(format!(
+            "sharding topology differs from saved placement at {}; restore the previous topology or migrate the data",
+            path.display()
+        )));
     }
 
-    validate_existing_rows(config, catalog)?;
+    validate_existing_rows(config, catalog, rings)?;
     let mut file = tempfile::NamedTempFile::new_in(&config.data_dir)?;
     serde_json::to_writer_pretty(&mut file, &topology).map_err(std::io::Error::other)?;
     file.write_all(b"\n")?;
     file.as_file().sync_all()?;
-    if upgrading {
-        file.persist(path).map_err(|error| error.error)?;
-    } else {
-        file.persist_noclobber(path).map_err(|error| error.error)?;
-    }
+    file.persist_noclobber(path).map_err(|error| error.error)?;
     #[cfg(unix)]
     fs::File::open(&config.data_dir)?.sync_all()?;
     Ok(())
@@ -116,14 +112,19 @@ pub(super) fn document(config: &Config) -> Result<serde_json::Value> {
         placement.shard_ids.sort_unstable();
     }
     serde_json::to_value(Topology {
-        version: 2,
+        version: 3,
+        rule: placement_rule(),
         tables,
         local_shards,
     })
     .map_err(|error| DbError::Internal(format!("sharding topology serialization: {error}")))
 }
 
-fn validate_existing_rows(config: &Config, catalog: &dyn Catalog) -> Result<()> {
+fn validate_existing_rows(
+    config: &Config,
+    catalog: &dyn Catalog,
+    rings: &BTreeMap<String, ShardRing>,
+) -> Result<()> {
     for (name, placement) in &config.local_shards {
         let table = match catalog.get_table(name) {
             Ok(table) => table,
@@ -147,8 +148,10 @@ fn validate_existing_rows(config: &Config, catalog: &dyn Catalog) -> Result<()> 
                     placement.key
                 )));
             };
-            let own = Some(placement.index());
-            if let Some(key) = keys.iter().find(|&&key| placement.shard_index(key) != own) {
+            if let Some(key) = keys
+                .iter()
+                .find(|&&key| rings[name].owner(key) != placement.shard_id)
+            {
                 return Err(DbError::Syntax(format!(
                     "existing rows of shard table {name:?} require migration: key {}={key} does not belong to shard {}",
                     placement.key, placement.shard_id

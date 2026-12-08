@@ -273,7 +273,7 @@ async fn coordinator_reads_committed_shard_rows_and_inserts_after_raft_leader_fa
         StatusCode::OK
     );
     assert_eq!(
-        cluster.insert(second, "6,allowed\n7,wrong-shard\n").await,
+        cluster.insert(second, "7,allowed\n8,wrong-shard\n").await,
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
@@ -383,24 +383,24 @@ async fn coordinator_uses_independent_raft_groups_when_each_shard_elects_a_new_l
     // Первый нечётный лидер всё ещё остановлен. Остановка второго оставляет один голос.
     odd.kill(odd_second);
     assert_eq!(
-        even.insert(coordinator, "6,with-odd-down\n").await,
+        even.insert(coordinator, "7,with-odd-down\n").await,
         StatusCode::OK
     );
     assert_eq!(
-        even.insert(coordinator, "5,rejected\n7,rejected\n").await,
+        even.insert(coordinator, "5,rejected\n8,rejected\n").await,
         StatusCode::BAD_GATEWAY
     );
     assert_eq!(
-        even.insert(coordinator, "8,mixed-even\n9,mixed-odd\n")
+        even.insert(coordinator, "16,mixed-even\n9,mixed-odd\n")
             .await,
         StatusCode::BAD_GATEWAY
     );
     assert_eq!(
         even.sql(even_second, query).await,
-        "2\teven-before\n4\teven-after\n6\twith-odd-down\n"
+        "2\teven-before\n4\teven-after\n7\twith-odd-down\n"
     );
     assert_eq!(
-        even.sql(coordinator, "SELECT value FROM hits WHERE id = 6")
+        even.sql(coordinator, "SELECT value FROM hits WHERE id = 7")
             .await,
         "with-odd-down\n"
     );
@@ -424,7 +424,7 @@ async fn coordinator_uses_independent_raft_groups_when_each_shard_elects_a_new_l
     even.await_query(
         coordinator,
         query,
-        "1\todd-before\n2\teven-before\n3\todd-after\n4\teven-after\n6\twith-odd-down\n",
+        "1\todd-before\n2\teven-before\n3\todd-after\n4\teven-after\n7\twith-odd-down\n",
     )
     .await;
     odd.await_rows(odd_first, "1\todd-before\n3\todd-after\n")

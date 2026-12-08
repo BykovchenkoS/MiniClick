@@ -21,6 +21,8 @@ use axum::{
 use catalog::DiskCatalog;
 use config::Config;
 use replication::Role;
+use sharding::ring::ShardRing;
+use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, RwLock,
@@ -35,6 +37,8 @@ pub struct AppState {
     pub query: Arc<dyn QueryEngine>,
     pub config: Config,
     pub cluster: Option<Arc<cluster::Cluster>>,
+    pub(crate) shard_rings: Arc<BTreeMap<String, Arc<ShardRing>>>,
+    pub(crate) local_shard_rings: Arc<BTreeMap<String, ShardRing>>,
     pub(crate) shard_client: Option<reqwest::Client>,
     pub(crate) view_gate: Arc<RwLock<()>>,
     pub(crate) view_healthy: Arc<AtomicBool>,
@@ -45,6 +49,20 @@ impl AppState {
     /// Только сервер знает одновременно о постоянном Catalog, Query и Storage.
     pub fn open(config: Config) -> Result<Self> {
         config.validate()?;
+        let shard_rings = Arc::new(
+            config
+                .sharding
+                .iter()
+                .map(|(name, table)| Ok((name.clone(), Arc::new(table.ring()?))))
+                .collect::<Result<_>>()?,
+        );
+        let local_shard_rings = Arc::new(
+            config
+                .local_shards
+                .iter()
+                .map(|(name, table)| Ok((name.clone(), table.ring()?)))
+                .collect::<Result<_>>()?,
+        );
         let shard_client = if config.sharding.is_empty() {
             None
         } else {
@@ -84,10 +102,11 @@ impl AppState {
             Arc::new(sharding::read::ShardedCatalog::new(
                 catalog.clone(),
                 config.sharding.clone(),
+                Arc::clone(&shard_rings),
             )?)
         };
         if config.cluster.is_none() {
-            sharding::topology::check(&config, catalog.as_ref())?;
+            sharding::topology::check(&config, catalog.as_ref(), &local_shard_rings)?;
             sharding::journal::initialize(&config)?;
         }
         let query = Arc::new(::query::SqlQueryEngine::new(query_catalog));
@@ -96,6 +115,8 @@ impl AppState {
             query,
             config,
             cluster: None,
+            shard_rings,
+            local_shard_rings,
             shard_client,
             view_gate: Arc::new(RwLock::new(())),
             view_healthy: Arc::new(AtomicBool::new(true)),

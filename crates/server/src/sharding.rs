@@ -2,6 +2,7 @@
 
 pub(crate) mod journal;
 pub(crate) mod read;
+pub(crate) mod ring;
 pub(crate) mod topology;
 
 use crate::{
@@ -21,8 +22,9 @@ use axum::{
     Json,
 };
 use reqwest::{Client, Url};
+use ring::ShardRing;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use types::{ColumnData, DataType, DbError, Engine, TableEntry, TableId, TableSchema};
 
 pub(crate) fn client() -> types::Result<Client> {
@@ -88,7 +90,14 @@ pub(crate) async fn insert(
                     .map(|(_, entry)| &entry.entry.definition.schema)
             })
             .ok_or_else(|| DbError::Internal("sharded table has no destinations".into()))?;
-        split_insert(table, schema, format, body).await?
+        split_insert(
+            &table.key,
+            Arc::clone(&app.shard_rings[name]),
+            schema,
+            format,
+            body,
+        )
+        .await?
     };
     let mut prepared = Vec::with_capacity(batches.len());
     for (id, body) in batches {
@@ -199,27 +208,24 @@ async fn load_shard(
 }
 
 async fn split_insert(
-    table: &ShardedTableConfig,
+    key: &str,
+    ring: Arc<ShardRing>,
     schema: &TableSchema,
     format: InputFormat,
     body: Bytes,
 ) -> Result<(InputFormat, Vec<(u64, Bytes)>), ApiError> {
     let schema = schema.clone();
-    let table = table.clone();
+    let key = key.to_owned();
     blocking(move || {
         let block = parse_input(format, &body, &schema)?;
-        let Some(ColumnData::UInt64(keys)) = block.column(&table.key) else {
+        let Some(ColumnData::UInt64(keys)) = block.column(&key) else {
             return Err(DbError::Internal(
                 "validated sharding key is missing".into(),
             ));
         };
-        let shard_ids: Vec<_> = table.shards.keys().copied().collect();
         let mut rows_by_shard = BTreeMap::<u64, Vec<usize>>::new();
         for (row, &key) in keys.iter().enumerate() {
-            let index = table
-                .shard_index(key)
-                .ok_or_else(|| DbError::Internal("sharded table has no destinations".into()))?;
-            rows_by_shard.entry(shard_ids[index]).or_default().push(row);
+            rows_by_shard.entry(ring.owner(key)).or_default().push(row);
         }
         if let Some((&id, _)) = rows_by_shard
             .first_key_value()
@@ -303,7 +309,9 @@ fn table_url(mut base: Url, operation: &str, id: &TableId) -> types::Result<Url>
 pub(crate) struct ShardTableEntry {
     #[serde(flatten)]
     entry: TableEntry,
-    placement: LocalShardConfig,
+    // У прежнего формата было поле placement. Оба формата отклоняют чужую карту.
+    ring_placement: LocalShardConfig,
+    rule: ring::PlacementRule,
     #[serde(default)]
     max_insert_bytes: Option<usize>,
 }
@@ -323,14 +331,15 @@ fn physical_entry(
             ))
         })?;
     let entry = &metadata.entry;
-    let placement = &mut metadata.placement;
+    let placement = &mut metadata.ring_placement;
     placement.shard_ids.sort_unstable();
-    if placement.key != table.key
+    if metadata.rule != ring::placement_rule()
+        || placement.key != table.key
         || placement.shard_id != shard_id
         || !placement.shard_ids.iter().eq(table.shards.keys())
     {
         return Err(DbError::TypeMismatch(format!(
-            "shard placement mismatch for {:?}: expected key {:?}, shard ID {shard_id} and shard IDs {:?}; got {placement:?}",
+            "shard placement mismatch for {:?}: expected consistent hashing with key {:?}, shard ID {shard_id} and shard IDs {:?}; got {placement:?}",
             table.local_table, table.key, table.shards.keys().collect::<Vec<_>>(),
         )));
     }
@@ -426,7 +435,8 @@ pub(crate) async fn tables(
                     let placement = app.config.local_shards.get(&entry.definition.name)?.clone();
                     Some(ShardTableEntry {
                         entry,
-                        placement,
+                        ring_placement: placement,
+                        rule: ring::placement_rule(),
                         max_insert_bytes: Some(app.config.max_body_bytes),
                     })
                 })

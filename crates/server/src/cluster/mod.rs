@@ -52,7 +52,8 @@ fn placement(config: &Config) -> Result<Option<String>> {
     for rule in rules.values_mut() {
         rule.shard_ids.sort_unstable();
     }
-    let bytes = serde_json::to_vec(&rules).map_err(|error| DbError::Internal(error.to_string()))?;
+    let bytes = serde_json::to_vec(&(crate::sharding::ring::placement_rule(), rules))
+        .map_err(|error| DbError::Internal(error.to_string()))?;
     let fingerprint = Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))

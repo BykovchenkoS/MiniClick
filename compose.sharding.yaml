@@ -3,8 +3,9 @@ name: miniclick-sharding
 x-node: &node
   image: miniclick:sharding-demo
   pull_policy: never
+  command: ["--config", "/app/node.toml"]
   environment:
-    RUST_LOG: info
+    RUST_LOG: info,openraft=warn
   stop_grace_period: 15s
   healthcheck:
     test: ["CMD", "curl", "--fail", "--silent", "--max-time", "2", "http://127.0.0.1:8123/ping"]
@@ -12,43 +13,75 @@ x-node: &node
     timeout: 3s
     retries: 15
 
-x-shard: &shard
-  <<: *node
-  command: ["--config", "/app/shard.toml"]
-
 services:
   coordinator:
     <<: *node
     build: .
-    command: ["--config", "/app/coordinator.toml"]
-    depends_on:
-      shard-even:
-        condition: service_healthy
-      shard-odd:
-        condition: service_healthy
     ports:
-      - "127.0.0.1:${MINICLICK_COORDINATOR_PORT:-8130}:8123"
+      - "127.0.0.1:${MINICLICK_SHARDING_COORDINATOR_PORT:-8140}:8123"
     volumes:
-      - ./deploy/sharding-coordinator.toml:/app/coordinator.toml:ro
+      - ./deploy/sharding-coordinator.toml:/app/node.toml:ro
       - coordinator-data:/data
 
-  shard-even:
-    <<: *shard
+  shard-1-1:
+    <<: *node
+    command: ["--config", "/app/shard.toml", "--node-id", "shard-1-1", "--raft-node-id", "1"]
     ports:
-      - "127.0.0.1:${MINICLICK_SHARD_EVEN_PORT:-8131}:8123"
+      - "127.0.0.1:${MINICLICK_SHARDING_1_1_PORT:-8141}:8123"
     volumes:
-      - ./deploy/sharding-even.toml:/app/shard.toml:ro
-      - shard-even-data:/data
+      - ./deploy/sharding-1.toml:/app/shard.toml:ro
+      - shard-1-1-data:/data
 
-  shard-odd:
-    <<: *shard
+  shard-1-2:
+    <<: *node
+    command: ["--config", "/app/shard.toml", "--node-id", "shard-1-2", "--raft-node-id", "2"]
     ports:
-      - "127.0.0.1:${MINICLICK_SHARD_ODD_PORT:-8132}:8123"
+      - "127.0.0.1:${MINICLICK_SHARDING_1_2_PORT:-8142}:8123"
     volumes:
-      - ./deploy/sharding-odd.toml:/app/shard.toml:ro
-      - shard-odd-data:/data
+      - ./deploy/sharding-1.toml:/app/shard.toml:ro
+      - shard-1-2-data:/data
+
+  shard-1-3:
+    <<: *node
+    command: ["--config", "/app/shard.toml", "--node-id", "shard-1-3", "--raft-node-id", "3"]
+    ports:
+      - "127.0.0.1:${MINICLICK_SHARDING_1_3_PORT:-8143}:8123"
+    volumes:
+      - ./deploy/sharding-1.toml:/app/shard.toml:ro
+      - shard-1-3-data:/data
+
+  shard-2-1:
+    <<: *node
+    command: ["--config", "/app/shard.toml", "--node-id", "shard-2-1", "--raft-node-id", "1"]
+    ports:
+      - "127.0.0.1:${MINICLICK_SHARDING_2_1_PORT:-8144}:8123"
+    volumes:
+      - ./deploy/sharding-2.toml:/app/shard.toml:ro
+      - shard-2-1-data:/data
+
+  shard-2-2:
+    <<: *node
+    command: ["--config", "/app/shard.toml", "--node-id", "shard-2-2", "--raft-node-id", "2"]
+    ports:
+      - "127.0.0.1:${MINICLICK_SHARDING_2_2_PORT:-8145}:8123"
+    volumes:
+      - ./deploy/sharding-2.toml:/app/shard.toml:ro
+      - shard-2-2-data:/data
+
+  shard-2-3:
+    <<: *node
+    command: ["--config", "/app/shard.toml", "--node-id", "shard-2-3", "--raft-node-id", "3"]
+    ports:
+      - "127.0.0.1:${MINICLICK_SHARDING_2_3_PORT:-8146}:8123"
+    volumes:
+      - ./deploy/sharding-2.toml:/app/shard.toml:ro
+      - shard-2-3-data:/data
 
 volumes:
   coordinator-data:
-  shard-even-data:
-  shard-odd-data:
+  shard-1-1-data:
+  shard-1-2-data:
+  shard-1-3-data:
+  shard-2-1-data:
+  shard-2-2-data:
+  shard-2-3-data:

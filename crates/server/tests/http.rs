@@ -304,6 +304,142 @@ async fn coordinator_reserves_logical_names_and_rejects_local_name_conflicts_on_
 }
 
 #[tokio::test]
+async fn three_shard_ring_routes_insert_and_explain_consistently() {
+    let root = tempfile::tempdir().unwrap();
+    let client = client();
+    let mut shards = Vec::new();
+    for id in 1..=3 {
+        let mut config = shard_config(&root.path().join(format!("shard-{id}")), id);
+        config.local_shards.get_mut("hits_local").unwrap().shard_ids = vec![3, 1, 2];
+        let shard = TestServer::start(AppState::open(config).unwrap()).await;
+        sql(
+            &client,
+            &shard,
+            "CREATE TABLE hits_local (id UInt64, amount Int64) ENGINE = MergeTree ORDER BY id",
+        )
+        .await;
+        shards.push(shard);
+    }
+    let mut config = coordinator_config(root.path(), &shards[0], &shards[1]);
+    let table = config.sharding.get_mut("hits").unwrap();
+    table.shards = (1..=3)
+        .zip(&shards)
+        .map(|(id, shard)| (id, shard.url.trim_start_matches("http://").into()))
+        .collect();
+    let coordinator = TestServer::start(AppState::open(config).unwrap()).await;
+    let response = client
+        .post(format!("{}/insert/hits", coordinator.url))
+        .body("1,40\n2,20\n3,55\n4,50\n5,1\n6,1000\n7,70\n8,8\n")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    for (shard, rows) in shards.iter().zip(["2\n4\n", "1\n5\n6\n", "3\n7\n8\n"]) {
+        assert_eq!(
+            sql(&client, shard, "SELECT id FROM hits_local ORDER BY id").await,
+            rows
+        );
+    }
+    let response: Vec<Value> = client
+        .get(format!("{}/shard/tables", shards[0].url))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(response.len(), 1);
+    assert_eq!(response[0]["ring_placement"]["shard_id"], 1);
+    assert!(response[0].get("placement").is_none());
+    let plan = sql(
+        &client,
+        &coordinator,
+        "EXPLAIN SELECT amount FROM hits WHERE id = 7",
+    )
+    .await;
+    assert!(plan.lines().any(|line| line.trim() == "shards: [3]"));
+    assert_eq!(
+        sql(
+            &client,
+            &coordinator,
+            "SELECT amount FROM hits WHERE id = 7"
+        )
+        .await,
+        "70\n"
+    );
+    assert_eq!(
+        sql(&client, &coordinator, "SELECT count() FROM hits").await,
+        "8\n"
+    );
+    let wrong = client
+        .post(format!("{}/insert/hits_local", shards[0].url))
+        .body("7,70\n")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        sql(&client, &shards[0], "SELECT id FROM hits_local ORDER BY id").await,
+        "2\n4\n"
+    );
+
+    let mut legacy = response;
+    let entry = legacy[0].as_object_mut().unwrap();
+    let placement = entry.remove("ring_placement").unwrap();
+    entry.remove("rule");
+    entry.insert("placement".into(), placement);
+    let stats_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let called = stats_called.clone();
+    let legacy_shard = TestServer::start_router(
+        axum::Router::new()
+            .route(
+                "/shard/tables",
+                axum::routing::get(|| async { axum::Json(legacy) }),
+            )
+            .route(
+                "/shard/stats/{id}",
+                axum::routing::post(move || async move {
+                    called.store(true, std::sync::atomic::Ordering::Relaxed);
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }),
+            ),
+    )
+    .await;
+    let mut legacy_config = coordinator_config(root.path(), &legacy_shard, &shards[1]);
+    legacy_config.data_dir = root.path().join("legacy-coordinator");
+    let table = legacy_config.sharding.get_mut("hits").unwrap();
+    table.shards = [
+        (1, legacy_shard.url.trim_start_matches("http://").into()),
+        (2, shards[1].url.trim_start_matches("http://").into()),
+        (3, shards[2].url.trim_start_matches("http://").into()),
+    ]
+    .into();
+    table.schema = Some(TableSchema {
+        columns: vec![
+            ColumnDef {
+                name: "id".into(),
+                data_type: DataType::UInt64,
+            },
+            ColumnDef {
+                name: "amount".into(),
+                data_type: DataType::Int64,
+            },
+        ],
+    });
+    let legacy_coordinator = TestServer::start(AppState::open(legacy_config).unwrap()).await;
+    let rejected = client
+        .post(format!("{}/query", legacy_coordinator.url))
+        .body("EXPLAIN SELECT amount FROM hits WHERE id = 2")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!stats_called.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+#[tokio::test]
 async fn sharded_http_insert_routes_whole_batches_and_rejects_invalid_input_atomically() {
     let root = tempfile::tempdir().unwrap();
     let even_state = shard_state(&root.path().join("even"), 2);
@@ -353,8 +489,8 @@ async fn sharded_http_insert_routes_whole_batches_and_rejects_invalid_input_atom
     assert!(response.text().await.unwrap().contains("row 3"));
 
     let select = "SELECT id, text FROM hits_local ORDER BY id";
-    let even_rows = "0\tzero\n2\ttwo\n4\tfour\\\\with\\ttab\n6\tsix\\0\n8\teight\n10\tten\n";
-    let odd_rows = "1\tкавычки \"да\",\\r\\nещё строка\n3\tthree\\nстроки\n5\tпять\n7\tseven\n";
+    let even_rows = "0\tzero\n1\tкавычки \"да\",\\r\\nещё строка\n4\tfour\\\\with\\ttab\n5\tпять\n6\tsix\\0\n8\teight\n";
+    let odd_rows = "2\ttwo\n3\tthree\\nстроки\n7\tseven\n10\tten\n";
     assert_eq!(sql(&client, &even, select).await, even_rows);
     assert_eq!(sql(&client, &odd, select).await, odd_rows);
 
@@ -365,14 +501,14 @@ async fn sharded_http_insert_routes_whole_batches_and_rejects_invalid_input_atom
     ] {
         let response = client
             .post(format!("{}{path}", even.url))
-            .body("12,twelve\n9,nine\n")
+            .body("13,thirteen\n11,eleven\n")
             .send()
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let error = response.text().await.unwrap();
         assert!(
-            error.contains("row 2") && error.contains("id=9") && error.contains("shard 2"),
+            error.contains("row 2") && error.contains("id=11") && error.contains("shard 2"),
             "{error}"
         );
         assert_eq!(sql(&client, &even, select).await, even_rows);
@@ -380,14 +516,14 @@ async fn sharded_http_insert_routes_whole_batches_and_rejects_invalid_input_atom
     }
     let direct = client
         .post(format!("{}/insert/hits_local", even.url))
-        .body("12,twelve\n")
+        .body("13,thirteen\n")
         .send()
         .await
         .unwrap();
     assert_eq!(direct.status(), StatusCode::OK);
     assert_eq!(
-        sql(&client, &coordinator, "SELECT text FROM hits WHERE id = 12").await,
-        "twelve\n"
+        sql(&client, &coordinator, "SELECT text FROM hits WHERE id = 13").await,
+        "thirteen\n"
     );
 
     sql(&client, &odd, "DROP TABLE hits_local").await;
@@ -399,7 +535,7 @@ async fn sharded_http_insert_routes_whole_batches_and_rejects_invalid_input_atom
     .await;
     let response = client
         .post(format!("{}/insert/hits", coordinator.url))
-        .body("14,fourteen\n15,fifteen\n")
+        .body("15,fifteen\n14,fourteen\n")
         .send()
         .await
         .unwrap();
@@ -407,7 +543,7 @@ async fn sharded_http_insert_routes_whole_batches_and_rejects_invalid_input_atom
     assert!(response.text().await.unwrap().contains("schema differs"));
     assert_eq!(
         sql(&client, &even, select).await,
-        format!("{even_rows}12\ttwelve\n")
+        format!("{even_rows}13\tthirteen\n")
     );
     assert_eq!(sql(&client, &odd, select).await, "");
     let response = client
@@ -453,7 +589,7 @@ async fn enabling_sharding_rejects_existing_rows_placed_on_the_wrong_shard() {
 
     assert!(matches!(
         AppState::open(shard_config(root.path(), 2)),
-        Err(DbError::Syntax(message)) if message.contains("key id=1")
+        Err(DbError::Syntax(message)) if message.contains("key id=2")
     ));
     assert!(!root.path().join("sharding-topology.json").exists());
     let reopened = TestServer::start(state(root.path())).await;
@@ -551,7 +687,7 @@ async fn coordinator_rejects_incompatible_physical_placement_before_reading_or_w
     let root = tempfile::tempdir().unwrap();
     let even = TestServer::start(shard_state(&root.path().join("even"), 2)).await;
     let mut odd_config = shard_config(&root.path().join("odd"), 10);
-    // Индекс нечётного шарда совпадает, но состав шардов отличается.
+    // ID физического шарда совпадает, а состав кольца отличается.
     odd_config
         .local_shards
         .get_mut("hits_local")
@@ -644,7 +780,7 @@ async fn sharded_insert_recovers_on_another_coordinator_without_partial_reads_or
     backup_config.data_dir = root.path().join("backup");
 
     let id = "24783a1f-38af-4e41-a045-e8d41ce1069a";
-    let input = "1,odd\n2,even\n";
+    let input = "1,first\n2,second\n";
     let pending = client
         .post(format!("{}/insert/hits?request_id={id}", coordinator.url))
         .body(input)
@@ -666,7 +802,7 @@ async fn sharded_insert_recovers_on_another_coordinator_without_partial_reads_or
     let backup = TestServer::start(AppState::open(backup_config).unwrap()).await;
     assert_eq!(
         sql(&client, &backup, "SELECT id, text FROM hits ORDER BY id").await,
-        "1\todd\n2\teven\n"
+        "1\tfirst\n2\tsecond\n"
     );
     for (body, status) in [(input, StatusCode::OK), ("3,other\n", StatusCode::CONFLICT)] {
         let reply = client
@@ -679,7 +815,7 @@ async fn sharded_insert_recovers_on_another_coordinator_without_partial_reads_or
     }
     assert_eq!(
         sql(&client, &backup, "SELECT id, text FROM hits ORDER BY id").await,
-        "1\todd\n2\teven\n"
+        "1\tfirst\n2\tsecond\n"
     );
 }
 
@@ -703,7 +839,7 @@ async fn sharded_insert_checks_all_batch_sizes_before_writing() {
     let coordinator = coordinator(root.path(), &even, &odd).await;
     let response = client
         .post(format!("{}/insert/hits", coordinator.url))
-        .body(format!("2,even\n1,odd\n3,{}\n", "x".repeat(256)))
+        .body(format!("1,first\n2,second\n3,{}\n", "x".repeat(256)))
         .send()
         .await
         .unwrap();
@@ -729,8 +865,8 @@ async fn sharded_select_groups_and_sorts_globally_and_fails_on_a_late_shard_erro
         sql(&client, shard, "CREATE TABLE hits_local (id UInt64, label String, amount Int64) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1").await;
     }
     for input in [
-        "2,shared,20\n4,even,50\n6,shared,1000\n",
-        "1,shared,40\n3,odd,55\n5,odd,1\n",
+        "0,shared,20\n4,even,50\n9,shared,1000\n",
+        "2,shared,40\n3,odd,55\n7,odd,1\n",
     ] {
         let response = client
             .post(format!("{}/insert/hits", coordinator.url))
@@ -745,7 +881,7 @@ async fn sharded_select_groups_and_sorts_globally_and_fails_on_a_late_shard_erro
             response.text().await.unwrap()
         );
     }
-    let grouped = "SELECT label, sum(amount) AS total, count() AS n FROM hits WHERE id < 6 GROUP BY label ORDER BY total DESC, label ASC LIMIT 2";
+    let grouped = "SELECT label, sum(amount) AS total, count() AS n FROM hits WHERE id < 8 GROUP BY label ORDER BY total DESC, label ASC LIMIT 2";
     assert_eq!(
         sql(&client, &coordinator, grouped).await,
         "shared\t60\t2\nodd\t56\t2\n"
@@ -824,7 +960,7 @@ async fn sharded_select_skips_unneeded_shards_and_damaged_granules() {
     for shard in [&even, &odd] {
         sql(&client, shard, "CREATE TABLE hits_local (id UInt64, label String) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1").await;
     }
-    for input in ["2,no\n4,hit\n6,other\n", "1,odd-one\n3,odd-three\n"] {
+    for input in ["1,no\n4,hit\n6,other\n", "2,odd-two\n3,odd-three\n"] {
         let response = client
             .post(format!("{}/insert/hits", coordinator.url))
             .body(input)
@@ -858,7 +994,7 @@ async fn sharded_select_skips_unneeded_shards_and_damaged_granules() {
         sql(
             &client,
             &coordinator,
-            "SELECT count() FROM hits WHERE id = 2 AND id = 3"
+            "SELECT count() FROM hits WHERE id = 1 AND id = 3"
         )
         .await,
         "0\n"
@@ -890,7 +1026,7 @@ async fn sharded_select_skips_unneeded_shards_and_damaged_granules() {
     odd.close().await;
 
     let query =
-        "SELECT label FROM hits WHERE (4 = id OR id = 2) AND NOT (label = 'no') ORDER BY id";
+        "SELECT label FROM hits WHERE (4 = id OR id = 1) AND NOT (label = 'no') ORDER BY id";
     assert_eq!(sql(&client, &coordinator, query).await, "hit\n");
     let explain = sql(&client, &coordinator, &format!("EXPLAIN {query}")).await;
     assert!(explain.lines().any(|line| line.trim() == "shards: [2]"));
@@ -901,7 +1037,7 @@ async fn sharded_select_skips_unneeded_shards_and_damaged_granules() {
     let empty = sql(
         &client,
         &coordinator,
-        "EXPLAIN SELECT count() FROM hits WHERE id = 2 AND id = 3",
+        "EXPLAIN SELECT count() FROM hits WHERE id = 1 AND id = 3",
     )
     .await;
     assert!(empty.lines().any(|line| line.trim() == "shards: []"));

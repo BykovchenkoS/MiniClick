@@ -3,7 +3,11 @@
 
 # Локальные данные СУБД
 /data/
+/docs/data/
 /config.toml
+
+# Локальные спецификации и планы Superpowers
+/docs/superpowers/
 
 # Локальные настройки IDE
 .idea/

@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 500" width="840" height="500" role="img" aria-labelledby="title description">
+  <title id="title">Шардирование MiniClick</title>
+  <desc id="description">Координатор выбирает шард на кольце. Две независимые группы Raft хранят разные доли строк, по три узла на шард.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0 7 3.5 0 7z" fill="#46617e"/>
+    </marker>
+    <style>
+      text { font-family: system-ui, sans-serif; fill: #142942; text-anchor: middle; }
+      .title { font-size: 19px; font-weight: 650; }
+      .detail { font-size: 15px; }
+      .link { fill: none; stroke: #46617e; stroke-width: 2; marker-end: url(#arrow); }
+      .node { stroke-width: 1.5; rx: 12; }
+    </style>
+  </defs>
+  <rect width="840" height="500" rx="18" fill="#f3f7fc"/>
+  <rect class="node" x="300" y="24" width="240" height="48" fill="#fff" stroke="#90a5bb"/>
+  <text class="title" x="420" y="54">Клиент / Swagger UI</text>
+  <path class="link" d="M420 72v24"/>
+  <rect class="node" x="252" y="100" width="336" height="68" fill="#dfeeff" stroke="#668fbe"/>
+  <text class="title" x="420" y="128">Координатор · hits</text>
+  <text class="detail" x="420" y="151">INSERT, SELECT и EXPLAIN</text>
+  <path class="link" d="M420 168v20"/>
+  <circle cx="420" cy="260" r="68" fill="#fff" stroke="#86a1bd" stroke-width="2"/>
+  <circle cx="374" cy="210" r="6" fill="#28736b"/>
+  <circle cx="477" cy="224" r="6" fill="#996319"/>
+  <text class="title" x="420" y="254">Кольцо</text>
+  <text class="detail" x="420" y="277">владелец ключа</text>
+  <path class="link" d="M355 279H220v79"/>
+  <path class="link" d="M485 279h135v79"/>
+  <rect class="node" x="40" y="363" width="360" height="93" fill="#e1f4ef" stroke="#28736b"/>
+  <rect class="node" x="440" y="363" width="360" height="93" fill="#fff2db" stroke="#996319"/>
+  <text class="title" x="220" y="391">Шард 1 · группа Raft</text>
+  <text class="title" x="620" y="391">Шард 2 · группа Raft</text>
+  <text class="detail" x="220" y="416">hits_local · 3 узла</text>
+  <text class="detail" x="620" y="416">hits_local · 3 узла</text>
+  <text class="detail" x="220" y="440">user_id: 2, 4, 7</text>
+  <text class="detail" x="620" y="440">user_id: 1, 3, 5, 6, 8</text>
+  <text class="detail" x="420" y="482">Координатор обращается к текущему лидеру каждого шарда.</text>
+</svg>

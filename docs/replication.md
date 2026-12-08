@@ -182,7 +182,7 @@ CSV передаётся через поле выбора файла.
 зависимостей выполните заранее, из корня репозитория:
 
 ```bash
-docker compose build
+docker compose -f compose.replication.yaml build
 ```
 
 | Узел / сервис Compose | id | Swagger на хосте | Конфигурация |
@@ -194,10 +194,10 @@ docker compose build
 Именованные volumes — `node1-data`, `node2-data`, `node3-data`; внутренние
 адреса — `node1:8123`, `node2:8123`, `node3:8123`. При занятых портах задайте
 `MINICLICK_NODE1_PORT`, `MINICLICK_NODE2_PORT`, `MINICLICK_NODE3_PORT` для команд
-Compose и используйте соответствующие адреса в браузере.
+Compose и используйте соответствующие адреса в браузере. Одиночный стенд
+тоже использует порт 8123 по умолчанию.
 
-Для загрузки в Swagger используются три готовых CSV-файла. Они передаются
-отдельно и в Git не хранятся:
+Для загрузки в Swagger сохраните три блока ниже в отдельные CSV-файлы.
 
 | Файл | Строки | Этап |
 |---|---|---|
@@ -205,12 +205,27 @@ Compose и используйте соответствующие адреса в
 | `second.csv` | 4–5 | После первого переключения |
 | `third.csv` | 6 | После второго переключения |
 
+```csv
+1,alpha
+2,beta
+3,gamma
+```
+
+```csv
+4,delta
+5,epsilon
+```
+
+```csv
+6,zeta
+```
+
 Файлы без заголовка, колонки идут в порядке `id,value`.
 
 Если ещё работают контейнеры прежнего двухузлового Compose, освободите их порты:
 
 ```bash
-docker compose down --remove-orphans
+docker compose -f compose.replication.yaml down --remove-orphans
 ```
 
 Volumes при этом сохраняются. Старые `leader-data`/`replica-data` автоматически
@@ -222,8 +237,8 @@ Volumes при этом сохраняются. Старые `leader-data`/`repl
 В терминале:
 
 ```bash
-docker compose up -d --wait
-docker compose ps
+docker compose -f compose.replication.yaml up -d --wait
+docker compose -f compose.replication.yaml ps
 ```
 
 Откройте три вкладки Swagger из таблицы выше. Для HTTP-вызовов раскрывайте
@@ -286,8 +301,8 @@ SELECT id, value FROM election_demo ORDER BY id
 
 ```bash
 FIRST=node1
-docker compose kill "$FIRST"
-docker compose ps --all
+docker compose -f compose.replication.yaml kill "$FIRST"
+docker compose -f compose.replication.yaml ps --all
 ```
 
 `kill` аварийно завершает процесс, сохраняя volume. Вкладка остановленного
@@ -303,8 +318,8 @@ docker compose ps --all
 В терминале:
 
 ```bash
-docker compose start "$FIRST"
-docker compose ps
+docker compose -f compose.replication.yaml start "$FIRST"
+docker compose -f compose.replication.yaml ps
 ```
 
 Вернитесь в его вкладку Swagger, выполните статус и SELECT. Дождитесь всех
@@ -319,7 +334,7 @@ docker compose ps
 
 ```bash
 SECOND=node3
-docker compose kill "$SECOND"
+docker compose -f compose.replication.yaml kill "$SECOND"
 ```
 
 На двух оставшихся узлах проверьте выбор нового лидера. Победителем
@@ -329,7 +344,7 @@ docker compose kill "$SECOND"
 Верните второй остановленный узел:
 
 ```bash
-docker compose start "$SECOND"
+docker compose -f compose.replication.yaml start "$SECOND"
 ```
 
 После догоняния выполните SELECT во всех трёх вкладках. В каждом ответе
@@ -352,7 +367,7 @@ docker compose start "$SECOND"
 всех трёх узлов выполните:
 
 ```bash
-docker compose restart
+docker compose -f compose.replication.yaml restart
 ```
 
 Дождитесь доступности узлов и выборов, повторите SELECT в Swagger. Init после
@@ -361,14 +376,14 @@ docker compose restart
 Для завершения показа достаточно остановить контейнеры:
 
 ```bash
-docker compose stop
+docker compose -f compose.replication.yaml stop
 ```
 
 Для диагностики:
 
 ```bash
-docker compose ps --all
-docker compose logs --tail 30 node1 node2 node3
+docker compose -f compose.replication.yaml ps --all
+docker compose -f compose.replication.yaml logs --tail 30 node1 node2 node3
 ```
 
 Если остановлены два узла, восстановите хотя бы один и дождитесь выборов:

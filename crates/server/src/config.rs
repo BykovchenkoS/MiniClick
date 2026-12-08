@@ -29,6 +29,8 @@ pub struct Cli {
     pub node_id: Option<String>,
     #[arg(long, help = "Идентификатор кластера; общий у лидера и реплик")]
     pub cluster_id: Option<String>,
+    #[arg(long, help = "Числовой ID узла из списка участников [cluster]")]
+    pub raft_node_id: Option<u64>,
     #[arg(long, help = "Роль узла: Leader или Replica")]
     pub role: Option<String>,
     #[arg(long, help = "Адрес лидера для Replica: IP:порт или имя:порт")]
@@ -93,17 +95,13 @@ pub struct RaftShardConfig {
 }
 
 impl ShardedTableConfig {
-    /// Ключ UInt64 задаёт индекс в порядке возрастания ID шардов.
     pub fn shard_for_key(&self, key: u64) -> Option<(u64, &str)> {
-        let index = self.shard_index(key)?;
-        self.shards
-            .iter()
-            .nth(index)
-            .map(|(&id, address)| (id, address.as_str()))
+        let id = self.ring().ok()?.owner(key);
+        self.shards.get(&id).map(|address| (id, address.as_str()))
     }
 
-    pub(crate) fn shard_index(&self, key: u64) -> Option<usize> {
-        shard_index(key, self.shards.len())
+    pub(crate) fn ring(&self) -> Result<crate::sharding::ring::ShardRing> {
+        crate::sharding::ring::ShardRing::new(self.shards.keys().copied())
     }
 }
 
@@ -117,21 +115,9 @@ pub struct LocalShardConfig {
 }
 
 impl LocalShardConfig {
-    /// Позиция локального шарда в том же порядке ID, который использует координатор.
-    pub(crate) fn index(&self) -> usize {
-        self.shard_ids
-            .iter()
-            .filter(|&&id| id < self.shard_id)
-            .count()
+    pub(crate) fn ring(&self) -> Result<crate::sharding::ring::ShardRing> {
+        crate::sharding::ring::ShardRing::new(self.shard_ids.iter().copied())
     }
-
-    pub(crate) fn shard_index(&self, key: u64) -> Option<usize> {
-        shard_index(key, self.shard_ids.len())
-    }
-}
-
-fn shard_index(key: u64, count: usize) -> Option<usize> {
-    key.checked_rem(count as u64).map(|index| index as usize)
 }
 
 fn deserialize_addresses<'de, D: serde::Deserializer<'de>>(
@@ -208,6 +194,12 @@ impl Config {
             local_shards: file.local_shards,
             ..Self::default()
         };
+        if let Some(id) = cli.raft_node_id {
+            let cluster = config.cluster.as_mut().ok_or_else(|| {
+                DbError::Syntax("--raft-node-id requires [cluster] configuration".into())
+            })?;
+            cluster.id = id;
+        }
         if let Some(addr) = cli.listen_addr.or(file.listen_addr) {
             config.node.listen_addr = addr;
         }

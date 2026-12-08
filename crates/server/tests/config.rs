@@ -33,6 +33,23 @@ fn defaults_and_cli_override_toml_without_resetting_other_fields() {
 }
 
 #[test]
+fn cli_raft_node_id_overrides_only_the_member_id() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(Config::load(cli(&["--raft-node-id", "2"]), root.path()).is_err());
+    std::fs::write(
+        root.path().join("config.toml"),
+        "cluster_id = 'demo'\n[cluster]\nid = 1\nmembers = { '1' = 'node1:8123', '2' = 'node2:8123', '3' = 'node3:8123' }\n",
+    ).unwrap();
+    let supplied = Config::load(cli(&["--raft-node-id", "2"]), root.path()).unwrap();
+    let cluster = supplied.cluster.unwrap();
+    assert_eq!(cluster.id, 2);
+    assert_eq!(cluster.members.len(), 3);
+    assert_eq!(cluster.members[&2], "node2:8123");
+    assert_eq!(supplied.node.cluster_id, "demo");
+    assert!(Config::load(cli(&["--raft-node-id", "4"]), root.path()).is_err());
+}
+
+#[test]
 fn invalid_configuration_fails_instead_of_silently_falling_back() {
     let root = tempfile::tempdir().unwrap();
     assert!(Config::load(cli(&["--config", "missing.toml"]), root.path()).is_err());
@@ -173,10 +190,10 @@ fn sharding_routes_full_width_keys_by_numeric_shard_id() {
     assert!(!config.sharding.contains_key("hits"));
     assert_eq!(table.local_table, "hits_local");
     assert_eq!(table.key, "user_id");
-    assert_eq!(table.shard_for_key(0), Some((2, "shard2:8123")));
-    assert_eq!(table.shard_for_key(1 << 32), Some((7, "[::1]:8123")));
-    assert_eq!(table.shard_for_key(5), Some((10, "shard10:8123")));
-    assert_eq!(table.shard_for_key(u64::MAX), Some((2, "shard2:8123")));
+    assert_eq!(table.shard_for_key(0), Some((7, "[::1]:8123")));
+    assert_eq!(table.shard_for_key(1 << 32), Some((2, "shard2:8123")));
+    assert_eq!(table.shard_for_key(5), Some((2, "shard2:8123")));
+    assert_eq!(table.shard_for_key(u64::MAX), Some((7, "[::1]:8123")));
 }
 
 #[test]
@@ -209,6 +226,37 @@ fn saved_coordinator_topology_rejects_changed_ids_keys_and_removed_routes() {
         );
     }
     drop(AppState::open(config).unwrap());
+}
+
+#[test]
+fn ring_rejects_modulo_topology_and_journal_without_replacing_them() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("config.toml"), SHARDING_CONFIG).unwrap();
+    let config = Config::load(cli(&[]), root.path()).unwrap();
+    drop(AppState::open(config.clone()).unwrap());
+
+    let topology_path = config.data_dir.join("sharding-topology.json");
+    let current = std::fs::read(&topology_path).unwrap();
+    let mut old: serde_json::Value = serde_json::from_slice(&current).unwrap();
+    old["version"] = 2.into();
+    old.as_object_mut().unwrap().remove("rule");
+    let old_topology = serde_json::to_vec(&old).unwrap();
+    std::fs::write(&topology_path, &old_topology).unwrap();
+    assert!(matches!(
+        AppState::open(config.clone()),
+        Err(DbError::Syntax(message)) if message.contains("sharding topology differs")
+    ));
+    assert_eq!(std::fs::read(&topology_path).unwrap(), old_topology);
+    std::fs::write(&topology_path, current).unwrap();
+
+    let marker = config.data_dir.join("shard-journal").join("topology.json");
+    let old_marker = serde_json::to_vec(&old["tables"]).unwrap();
+    std::fs::write(&marker, &old_marker).unwrap();
+    assert!(matches!(
+        AppState::open(config),
+        Err(DbError::Syntax(message)) if message.contains("journal belongs to a different topology")
+    ));
+    assert_eq!(std::fs::read(&marker).unwrap(), old_marker);
 }
 
 #[test]

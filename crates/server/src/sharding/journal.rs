@@ -48,12 +48,16 @@ pub(crate) fn initialize(config: &crate::config::Config) -> types::Result<()> {
     let _journal = Journal::open(path.clone(), true)?;
     let marker = path.join("topology.json");
     let document = super::topology::document(config)?;
-    let tables = &document["tables"];
+    let tables = serde_json::json!({
+        "version": document["version"],
+        "rule": document["rule"],
+        "tables": document["tables"],
+    });
     match File::open(&marker) {
         Ok(file) => {
             let saved: serde_json::Value =
                 serde_json::from_reader(io::BufReader::new(file)).map_err(io::Error::other)?;
-            if saved != *tables {
+            if saved != tables {
                 return Err(DbError::Syntax(
                     "shard journal belongs to a different topology".into(),
                 ));
@@ -61,7 +65,7 @@ pub(crate) fn initialize(config: &crate::config::Config) -> types::Result<()> {
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let mut staged = tempfile::NamedTempFile::new_in(&path)?;
-            serde_json::to_writer(&mut staged, tables).map_err(io::Error::other)?;
+            serde_json::to_writer(&mut staged, &tables).map_err(io::Error::other)?;
             staged.as_file().sync_all()?;
             staged
                 .persist_noclobber(marker)

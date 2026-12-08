@@ -139,9 +139,9 @@ pub(crate) fn insert_block_with_id(
                 "shard table must use MergeTree".into(),
             ));
         }
-        let local_index = Some(placement.index());
+        let ring = &app.local_shard_rings[&definition.name];
         for (index, &key) in keys.iter().enumerate() {
-            if placement.shard_index(key) != local_index {
+            if ring.owner(key) != placement.shard_id {
                 return Err(DbError::BadInput {
                     row: index + 1,
                     message: format!(

@@ -1,6 +1,6 @@
 //! Внутренний поток JSON-кадров. Завершение чтения подтверждается отдельным кадром.
 
-use crate::config::ShardedTableConfig;
+use crate::sharding::ring::ShardRing;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use types::{
@@ -109,19 +109,21 @@ impl Predicate {
         }
     }
 
-    pub fn may_match_shard(&self, config: &ShardedTableConfig, index: usize) -> bool {
+    pub fn may_match_shard(&self, key_column: &str, ring: &ShardRing, shard_id: u64) -> bool {
         match self {
             Self::And(left, right) => {
-                left.may_match_shard(config, index) && right.may_match_shard(config, index)
+                left.may_match_shard(key_column, ring, shard_id)
+                    && right.may_match_shard(key_column, ring, shard_id)
             }
             Self::Or(left, right) => {
-                left.may_match_shard(config, index) || right.may_match_shard(config, index)
+                left.may_match_shard(key_column, ring, shard_id)
+                    || right.may_match_shard(key_column, ring, shard_id)
             }
             Self::Comparison {
                 column,
                 op: Comparison::Eq,
                 literal: Literal::Other(Value::UInt64(value)),
-            } if column == &config.key => config.shard_index(*value) == Some(index),
+            } if column == key_column => ring.owner(*value) == shard_id,
             _ => true,
         }
     }
